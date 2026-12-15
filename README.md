@@ -1,5 +1,11 @@
 # ShortLink · 短链服务
 
+![Java](https://img.shields.io/badge/Java-17-orange)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.5-brightgreen)
+![Redis](https://img.shields.io/badge/Redis-6%2B-red)
+![MySQL](https://img.shields.io/badge/MySQL-8.0-blue)
+![License](https://img.shields.io/badge/License-MIT-green)
+
 基于 Spring Boot + Redis + MySQL 的短链服务，支持短码生成、302 跳转、访问统计、开放 API 与限流。
 
 > 项目状态：开发中。以下为功能设计与实现清单，完成后可将对应项标记为已完成。
