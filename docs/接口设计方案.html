@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>短链服务 · 接口设计方案</title>
+<style>
+  @page { size: A4; margin: 15mm 14mm 15mm; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 10.2pt;
+    line-height: 1.65;
+    color: #1b1b1b;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  h1 { font-size: 21pt; margin: 0 0 2mm; letter-spacing: 1px; }
+  .sub { font-size: 10pt; color: #5c6570; margin-bottom: 4mm; }
+  .rule { border: 0; border-top: 2pt solid #1f2937; margin: 0 0 5mm; }
+  .lead {
+    background: #f4f6f9; border-left: 3.5pt solid #1f2937;
+    padding: 3mm 4mm; margin-bottom: 4mm; font-size: 9.8pt;
+  }
+  h2 {
+    font-size: 13pt; margin: 6mm 0 3mm;
+    padding: 1.6mm 0 1.6mm 3mm;
+    border-left: 4pt solid #1f2937; background: #eef1f5;
+    letter-spacing: 0.5px; page-break-after: avoid;
+    margin-top: 7mm;
+  }
+  h2.first { page-break-before: avoid; }
+  h3 {
+    font-size: 11pt; margin: 4mm 0 1.5mm;
+    padding-bottom: 1mm; border-bottom: 0.6pt solid #d5dae1;
+    page-break-after: avoid;
+  }
+  p { margin: 1.4mm 0; text-align: justify; }
+  ul, ol { margin: 1mm 0; padding-left: 5.5mm; }
+  li { margin: 0.7mm 0; text-align: justify; }
+  table { width: 100%; border-collapse: collapse; margin: 1.5mm 0 2.5mm; font-size: 9.2pt; page-break-inside: avoid; }
+  table.split { page-break-inside: auto; }
+  tr { page-break-inside: avoid; }
+  th, td { border: 0.6pt solid #cfd5dc; padding: 1.4mm 2mm; text-align: left; vertical-align: top; }
+  th { background: #eef1f5; font-weight: 700; white-space: nowrap; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 9pt; background: #f1f3f6; padding: 0 1mm; }
+  pre {
+    margin: 1.5mm 0 3mm; padding: 2.5mm 3mm;
+    background: #f7f8fa; border-left: 2.5pt solid #9aa3ae;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 8.7pt; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
+  }
+  figure { margin: 2mm 0 3mm; page-break-inside: avoid; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { text-align: center; font-size: 8.8pt; color: #6b7280; margin-top: 1mm; }
+  .kv { font-weight: 700; }
+  .note {
+    background: #fbf7e8; border-left: 3pt solid #c79a2e;
+    padding: 2.2mm 3mm; font-size: 9.4pt; margin: 2mm 0;
+  }
+  .tag {
+    display: inline-block; font-size: 8.6pt; color: #4b5563;
+    border: 0.6pt solid #cfd5dc; border-radius: 2mm; padding: 0 1.6mm; margin-left: 1.5mm;
+  }
+  .footer-note { margin-top: 2.5mm; padding-top: 2mm; border-top: 0.6pt solid #d5dae1; font-size: 8.6pt; color: #7a828c; }
+</style>
+</head>
+<body>
+
+<h1>短链服务 · 接口设计方案</h1>
+<div class="sub">王灿｜个人项目｜SpringBoot / MySQL / Redis / MyBatis-Plus</div>
+<hr class="rule">
+
+<div class="lead">
+本文覆盖短链服务的 5 个核心接口：创建短链、短码跳转、短链详情、访问统计、失效删除，以及统一的 API Key + HMAC 鉴权流程。每个接口包含参数、响应、处理步骤、异常场景和时序图，可直接作为开发实现和面试讲解的底稿。
+</div>
+
+<h2 class="first">一、通用约定</h2>
+
+<h3>1.1 接口清单</h3>
+<table>
+  <tr><th style="width:22%">接口</th><th style="width:34%">方法与路径</th><th>鉴权</th><th>说明</th></tr>
+  <tr><td>创建短链</td><td><code>POST /api/v1/links</code></td><td>API Key + 签名</td><td>生成短码并落库</td></tr>
+  <tr><td>短码跳转</td><td><code>GET /{code}</code></td><td>无业务鉴权，按 IP 限流</td><td>302 跳转到原链接</td></tr>
+  <tr><td>短链详情</td><td><code>GET /api/v1/links/{code}</code></td><td>API Key + 签名</td><td>查询自己的短链信息</td></tr>
+  <tr><td>访问统计</td><td><code>GET /api/v1/links/{code}/stats</code></td><td>API Key + 签名</td><td>按天返回 PV / UV</td></tr>
+  <tr><td>失效删除</td><td><code>DELETE /api/v1/links/{code}</code></td><td>API Key + 签名</td><td>逻辑删除并清缓存</td></tr>
+</table>
+
+<h3>1.2 统一响应</h3>
+<pre>{
+  "code": 0,
+  "message": "ok",
+  "data": { },
+  "traceId": "7f3c9a..."
+}</pre>
+
+<h3>1.3 错误码</h3>
+<table class="split">
+  <thead><tr><th style="width:16%">code</th><th style="width:26%">HTTP</th><th>含义</th></tr></thead>
+  <tbody>
+  <tr><td>0</td><td>200 / 201</td><td>成功</td></tr>
+  <tr><td>40001</td><td>400</td><td>参数缺失或格式错误</td></tr>
+  <tr><td>40101</td><td>401</td><td>签名校验失败</td></tr>
+  <tr><td>40102</td><td>401</td><td>API Key 无效或已禁用</td></tr>
+  <tr><td>40301</td><td>403</td><td>无权操作该短链</td></tr>
+  <tr><td>40401</td><td>404</td><td>短码不存在</td></tr>
+  <tr><td>40901</td><td>409</td><td>自定义短码已被占用</td></tr>
+  <tr><td>41001</td><td>410</td><td>短链已过期或已失效</td></tr>
+  <tr><td>42901</td><td>429</td><td>触发限流或超出配额</td></tr>
+  <tr><td>50000</td><td>500</td><td>系统内部错误</td></tr>
+  </tbody>
+</table>
+
+<h3>1.4 鉴权与签名</h3>
+<p>所有管理类接口要求携带 <code>X-Api-Key</code>、<code>X-Timestamp</code>、<code>X-Nonce</code>、<code>X-Sign</code>。签名算法：</p>
+<pre>sign = HMAC-SHA256(secret,
+       method + "\n" + path + "\n" + timestamp + "\n" + nonce + "\n" + sha256(body))</pre>
+<p>网关侧校验：Key 是否存在且启用 → 重算签名比对 → 时间戳在 ±5 分钟内 → nonce 未使用过（Redis SETNX，5 分钟过期）→ 通过后进入限流。</p>
+
+<figure>
+  <svg viewBox="0 0 760 336" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="336" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/></marker></defs>
+<rect x="16.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="48.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">客户端</text>
+<line x1="48.0" y1="36" x2="48.0" y2="328" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="237.3" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="269.3" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">网关</text>
+<line x1="269.3" y1="36" x2="269.3" y2="328" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="450.7" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="490.7" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">Redis</text>
+<line x1="490.7" y1="36" x2="490.7" y2="328" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="678.0" y="8" width="68" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="712.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">密钥存储</text>
+<line x1="712.0" y1="36" x2="712.0" y2="328" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<path d="M 48.0 64 h 26 v 18 h -26" fill="none" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="80.0" y="72" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" fill="#1f2937">组装参数、时间戳、nonce</text>
+<path d="M 48.0 94 h 26 v 18 h -26" fill="none" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="80.0" y="102" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" fill="#1f2937">HMAC-SHA256 计算 sign</text>
+<line x1="48.0" y1="124" x2="269.3" y2="124" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="158.7" y="118" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">请求 + X-Api-Key / X-Sign</text>
+<line x1="269.3" y1="152" x2="712.0" y2="152" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="490.7" y="146" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">查询 apiKey 对应 secret</text>
+<line x1="712.0" y1="180" x2="269.3" y2="180" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="490.7" y="174" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">secret</text>
+<path d="M 269.3 208 h 26 v 18 h -26" fill="none" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="301.3" y="216" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" fill="#1f2937">重算签名并比对</text>
+<line x1="269.3" y1="238" x2="490.7" y2="238" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="380.0" y="232" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">校验 nonce、时间窗</text>
+<line x1="490.7" y1="266" x2="269.3" y2="266" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="380.0" y="260" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">通过 / 拒绝</text>
+<line x1="269.3" y1="294" x2="48.0" y2="294" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="158.7" y="288" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">放行或返回 401</text>
+</svg>
+  <figcaption>图 1　API Key + HMAC 鉴权时序</figcaption>
+</figure>
+
+<h2>二、创建短链</h2>
+
+<table>
+  <tr><th style="width:18%">方法</th><td><code>POST /api/v1/links</code></td><th style="width:14%">鉴权</th><td>API Key + 签名</td></tr>
+  <tr><th>幂等</th><td>支持 <code>requestId</code>，同一租户重复提交返回同一结果</td><th>限流</th><td>按租户 10 QPS（示例）</td></tr>
+</table>
+
+<h3>请求参数</h3>
+<table>
+  <tr><th style="width:18%">字段</th><th style="width:14%">类型</th><th style="width:10%">必填</th><th>说明</th></tr>
+  <tr><td>longUrl</td><td>string</td><td>是</td><td>原始长链接，仅允许 http/https，长度 ≤ 2048</td></tr>
+  <tr><td>customCode</td><td>string</td><td>否</td><td>自定义短码，6-12 位字母数字，全局唯一</td></tr>
+  <tr><td>expireAt</td><td>string</td><td>否</td><td>过期时间，ISO 8601；不传表示长期有效</td></tr>
+  <tr><td>requestId</td><td>string</td><td>否</td><td>幂等键，建议 UUID</td></tr>
+</table>
+
+<pre>{
+  "longUrl": "https://example.com/activity/2026?id=123&amp;utm_source=wechat",
+  "customCode": "spring2026",
+  "expireAt": "2026-12-31T23:59:59",
+  "requestId": "9f2c1e7a-..."
+}</pre>
+
+<h3>响应示例</h3>
+<pre>HTTP/1.1 201 Created
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "shortCode": "spring2026",
+    "shortUrl": "https://s.example.com/spring2026",
+    "expireAt": "2026-12-31T23:59:59"
+  }
+}</pre>
+
+<h3>处理流程</h3>
+<ol>
+  <li>网关校验签名、时间戳、nonce，按租户限流。</li>
+  <li>参数校验：URL 协议、长度、黑名单/钓鱼域名；自定义短码格式与敏感词。</li>
+  <li>幂等判断：<code>requestId</code> 已处理则直接返回上次结果。</li>
+  <li>自定义短码先查重；未指定则从 Redis 号段取 ID，Base62 编码并加随机混淆位。</li>
+  <li>写入 <code>t_short_link</code>，靠唯一索引兜底；冲突则重新取号重试（最多 3 次）。</li>
+  <li>写缓存 <code>link:code:{code} → longUrl</code>，返回短链信息。</li>
+</ol>
+
+<figure>
+  <svg viewBox="0 0 760 418" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="418" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/></marker></defs>
+<rect x="16.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="48.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">客户端</text>
+<line x1="48.0" y1="36" x2="48.0" y2="410" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="182.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="214.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">网关</text>
+<line x1="214.0" y1="36" x2="214.0" y2="410" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="346.0" y="8" width="68" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="380.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">短链服务</text>
+<line x1="380.0" y1="36" x2="380.0" y2="410" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="506.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="546.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">Redis</text>
+<line x1="546.0" y1="36" x2="546.0" y2="410" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="672.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="712.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">MySQL</text>
+<line x1="712.0" y1="36" x2="712.0" y2="410" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<line x1="48.0" y1="64" x2="214.0" y2="64" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="131.0" y="58" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">POST /api/v1/links</text>
+<line x1="214.0" y1="92" x2="546.0" y2="92" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="380.0" y="86" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">nonce + 限流校验</text>
+<line x1="546.0" y1="120" x2="214.0" y2="120" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="380.0" y="114" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">通过</text>
+<line x1="214.0" y1="148" x2="380.0" y2="148" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="297.0" y="142" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">转发创建请求</text>
+<path d="M 380.0 176 h 26 v 18 h -26" fill="none" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="412.0" y="184" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" fill="#1f2937">参数校验 / URL 黑名单</text>
+<line x1="380.0" y1="206" x2="546.0" y2="206" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="463.0" y="200" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">INCR 取号段</text>
+<line x1="546.0" y1="234" x2="380.0" y2="234" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="463.0" y="228" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">号段</text>
+<path d="M 380.0 262 h 26 v 18 h -26" fill="none" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="412.0" y="270" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" fill="#1f2937">Base62 生成短码</text>
+<line x1="380.0" y1="292" x2="712.0" y2="292" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="546.0" y="286" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">INSERT 短链记录</text>
+<line x1="712.0" y1="320" x2="380.0" y2="320" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="546.0" y="314" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">成功 / 唯一键冲突</text>
+<line x1="380.0" y1="348" x2="546.0" y2="348" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="463.0" y="342" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">SET code → url</text>
+<line x1="380.0" y1="376" x2="48.0" y2="376" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="214.0" y="370" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">201 + shortUrl</text>
+</svg>
+  <figcaption>图 2　创建短链时序</figcaption>
+</figure>
+
+<div class="note"><b>设计要点：</b>不要用自增 ID 直接转 62 进制，短码会被顺序遍历；号段模式减少 Redis 往返；唯一索引是最后一道防线，不能只靠“先查再插”。</div>
+
+<h2>三、短码跳转</h2>
+
+<table>
+  <tr><th style="width:18%">方法</th><td><code>GET /{code}</code></td><th style="width:14%">鉴权</th><td>公开访问，按 IP 限流</td></tr>
+  <tr><th>缓存</th><td><code>link:code:{code}</code>，TTL 24h</td><th>跳转码</th><td>302 Found</td></tr>
+</table>
+
+<h3>处理流程</h3>
+<ol>
+  <li>按 IP 做限流，防止短码被恶意遍历。</li>
+  <li>先查 Redis：命中且未失效，直接返回 302。</li>
+  <li>未命中先过布隆过滤器：不存在直接返回 404，避免打库。</li>
+  <li>查 MySQL，确认 <code>status=1</code> 且未过期。</li>
+  <li>回填 Redis；不存在的短码写空值缓存，TTL 60s，防穿透。</li>
+  <li>异步记录访问：Redis <code>HINCRBY</code> 记 PV，<code>PFADD</code> 估算 UV。</li>
+</ol>
+
+<figure>
+  <svg viewBox="0 0 760 446" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="446" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/></marker></defs>
+<rect x="16.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="48.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">客户端</text>
+<line x1="48.0" y1="36" x2="48.0" y2="438" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="148.8" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="180.8" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">网关</text>
+<line x1="180.8" y1="36" x2="180.8" y2="438" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="279.6" y="8" width="68" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="313.6" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">短链服务</text>
+<line x1="313.6" y1="36" x2="313.6" y2="438" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="406.4" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="446.4" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">Redis</text>
+<line x1="446.4" y1="36" x2="446.4" y2="438" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="539.2" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="579.2" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">MySQL</text>
+<line x1="579.2" y1="36" x2="579.2" y2="438" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="672.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="712.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">布隆过滤器</text>
+<line x1="712.0" y1="36" x2="712.0" y2="438" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="8" y="50" width="744" height="22" rx="3" fill="#f1f3f6"/>
+<text x="16" y="67" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="11.5" font-weight="600" fill="#4b5563">缓存命中</text>
+<line x1="48.0" y1="94" x2="180.8" y2="94" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="114.4" y="88" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">GET /{code}</text>
+<line x1="180.8" y1="122" x2="313.6" y2="122" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="247.2" y="116" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">IP 限流后转发</text>
+<line x1="313.6" y1="150" x2="446.4" y2="150" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="380.0" y="144" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">GET link:code</text>
+<line x1="446.4" y1="178" x2="313.6" y2="178" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="380.0" y="172" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">longUrl</text>
+<line x1="313.6" y1="206" x2="48.0" y2="206" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="180.8" y="200" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">302 Location</text>
+<rect x="8" y="220" width="744" height="22" rx="3" fill="#f1f3f6"/>
+<text x="16" y="237" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="11.5" font-weight="600" fill="#4b5563">缓存未命中</text>
+<line x1="313.6" y1="264" x2="712.0" y2="264" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="512.8" y="258" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">判断短码是否存在</text>
+<line x1="712.0" y1="292" x2="313.6" y2="292" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="512.8" y="286" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">可能存在</text>
+<line x1="313.6" y1="320" x2="579.2" y2="320" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="446.4" y="314" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">SELECT long_url</text>
+<line x1="579.2" y1="348" x2="313.6" y2="348" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="446.4" y="342" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">longUrl</text>
+<line x1="313.6" y1="376" x2="446.4" y2="376" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="380.0" y="370" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">SET 回填缓存</text>
+<line x1="313.6" y1="404" x2="48.0" y2="404" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="180.8" y="398" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">302 Location</text>
+</svg>
+  <figcaption>图 3　短码跳转时序（命中与未命中）</figcaption>
+</figure>
+
+<div class="note"><b>301 还是 302：</b>301 会被浏览器长期缓存，后续点击不经过服务端，统计失真且无法失效；短链要统计和可撤销，默认用 302。</div>
+
+<h2>四、短链详情</h2>
+
+<table>
+  <tr><th style="width:18%">方法</th><td><code>GET /api/v1/links/{code}</code></td><th style="width:14%">鉴权</th><td>API Key + 签名</td></tr>
+  <tr><th>权限</th><td>仅能查询本租户创建的短链</td><th>缓存</th><td>可选，读多写少可缓存 5 分钟</td></tr>
+</table>
+
+<h3>响应示例</h3>
+<pre>{
+  "code": 0,
+  "data": {
+    "shortCode": "spring2026",
+    "longUrl": "https://example.com/activity/2026?id=123",
+    "status": 1,
+    "pv": 1024,
+    "createdAt": "2026-11-20T10:00:00",
+    "expireAt": "2026-12-31T23:59:59"
+  }
+}</pre>
+
+<h3>处理流程</h3>
+<ol>
+  <li>网关完成签名校验与限流。</li>
+  <li>按 <code>code + tenant_id</code> 查询，校验归属；不属于当前租户返回 403，不存在返回 404。</li>
+  <li>返回详情；PV 可从统计表或 Redis 读取。</li>
+</ol>
+
+<figure>
+  <svg viewBox="0 0 760 218" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="218" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/></marker></defs>
+<rect x="16.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="48.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">客户端</text>
+<line x1="48.0" y1="36" x2="48.0" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="237.3" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="269.3" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">网关</text>
+<line x1="269.3" y1="36" x2="269.3" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="456.7" y="8" width="68" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="490.7" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">短链服务</text>
+<line x1="490.7" y1="36" x2="490.7" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="672.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="712.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">MySQL</text>
+<line x1="712.0" y1="36" x2="712.0" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<line x1="48.0" y1="64" x2="269.3" y2="64" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="158.7" y="58" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">GET /api/v1/links/{code}</text>
+<line x1="269.3" y1="92" x2="490.7" y2="92" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="380.0" y="86" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">签名通过后转发</text>
+<line x1="490.7" y1="120" x2="712.0" y2="120" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="601.3" y="114" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">SELECT ... owner_id=?</text>
+<line x1="712.0" y1="148" x2="490.7" y2="148" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="601.3" y="142" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">短链记录</text>
+<line x1="490.7" y1="176" x2="48.0" y2="176" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="269.3" y="170" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">200 + 详情</text>
+</svg>
+  <figcaption>图 4　短链详情查询时序</figcaption>
+</figure>
+
+<h2>五、访问统计</h2>
+
+<table>
+  <tr><th style="width:18%">方法</th><td><code>GET /api/v1/links/{code}/stats</code></td><th style="width:14%">鉴权</th><td>API Key + 签名</td></tr>
+  <tr><th>参数</th><td><code>from</code>、<code>to</code>，默认近 7 天</td><th>限制</th><td>单次查询不超过 90 天</td></tr>
+</table>
+
+<h3>响应示例</h3>
+<pre>{
+  "code": 0,
+  "data": {
+    "shortCode": "spring2026",
+    "totalPv": 10240,
+    "totalUv": 3120,
+    "daily": [
+      { "date": "2026-12-01", "pv": 1200, "uv": 430 },
+      { "date": "2026-12-02", "pv": 980, "uv": 390 }
+    ]
+  }
+}</pre>
+
+<h3>处理流程</h3>
+<ol>
+  <li>校验短链归属与查询时间范围。</li>
+  <li>查 <code>t_link_stats</code>，按 <code>stat_date</code> 聚合；UV 用 HyperLogLog 估算或去重表。</li>
+  <li>总量由每日数据求和返回，避免全表扫描。</li>
+</ol>
+
+<figure>
+  <svg viewBox="0 0 760 218" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="218" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/></marker></defs>
+<rect x="16.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="48.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">客户端</text>
+<line x1="48.0" y1="36" x2="48.0" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="237.3" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="269.3" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">网关</text>
+<line x1="269.3" y1="36" x2="269.3" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="456.7" y="8" width="68" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="490.7" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">短链服务</text>
+<line x1="490.7" y1="36" x2="490.7" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="672.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="712.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">MySQL</text>
+<line x1="712.0" y1="36" x2="712.0" y2="210" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<line x1="48.0" y1="64" x2="269.3" y2="64" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="158.7" y="58" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">GET .../stats?from&amp;to</text>
+<line x1="269.3" y1="92" x2="490.7" y2="92" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="380.0" y="86" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">转发</text>
+<line x1="490.7" y1="120" x2="712.0" y2="120" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="601.3" y="114" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">SELECT stat_date, pv, uv</text>
+<line x1="712.0" y1="148" x2="490.7" y2="148" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="601.3" y="142" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">按天聚合数据</text>
+<line x1="490.7" y1="176" x2="48.0" y2="176" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="269.3" y="170" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">200 + 统计列表</text>
+</svg>
+  <figcaption>图 5　访问统计查询时序</figcaption>
+</figure>
+
+<h2>六、失效删除</h2>
+
+<table>
+  <tr><th style="width:18%">方法</th><td><code>DELETE /api/v1/links/{code}</code></td><th style="width:14%">鉴权</th><td>API Key + 签名</td></tr>
+  <tr><th>幂等</th><td>重复删除返回成功</td><th>删除方式</th><td>逻辑删除，保留统计数据</td></tr>
+</table>
+
+<h3>处理流程</h3>
+<ol>
+  <li>校验签名、归属；不存在返回 404。</li>
+  <li><code>UPDATE t_short_link SET status=0 WHERE code=? AND tenant_id=?</code>。</li>
+  <li>删除 Redis 缓存 <code>link:code:{code}</code>；删除失败记录日志并重试。</li>
+  <li>返回成功。后续访问该短码返回 404 或 410。</li>
+</ol>
+
+<figure>
+  <svg viewBox="0 0 760 246" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="246" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#1f2937"/></marker></defs>
+<rect x="16.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="48.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">客户端</text>
+<line x1="48.0" y1="36" x2="48.0" y2="238" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="182.0" y="8" width="64" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="214.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">网关</text>
+<line x1="214.0" y1="36" x2="214.0" y2="238" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="346.0" y="8" width="68" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="380.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">短链服务</text>
+<line x1="380.0" y1="36" x2="380.0" y2="238" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="506.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="546.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">Redis</text>
+<line x1="546.0" y1="36" x2="546.0" y2="238" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<rect x="672.0" y="8" width="80" height="28" rx="4" fill="#eef1f5" stroke="#9aa3ae" stroke-width="0.8"/>
+<text x="712.0" y="26" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="13" font-weight="600" text-anchor="middle" fill="#1f2937">MySQL</text>
+<line x1="712.0" y1="36" x2="712.0" y2="238" stroke="#c3c9d1" stroke-width="0.8" stroke-dasharray="4 3"/>
+<line x1="48.0" y1="64" x2="214.0" y2="64" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="131.0" y="58" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">DELETE /api/v1/links/{code}</text>
+<line x1="214.0" y1="92" x2="380.0" y2="92" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="297.0" y="86" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">转发</text>
+<line x1="380.0" y1="120" x2="712.0" y2="120" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="546.0" y="114" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">UPDATE status=0</text>
+<line x1="712.0" y1="148" x2="380.0" y2="148" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="546.0" y="142" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">影响行数</text>
+<line x1="380.0" y1="176" x2="546.0" y2="176" stroke="#1f2937" stroke-width="1.1" marker-end="url(#arrow)"/>
+<text x="463.0" y="170" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">DEL link:code</text>
+<line x1="380.0" y1="204" x2="48.0" y2="204" stroke="#1f2937" stroke-width="1.1" stroke-dasharray="5 3" marker-end="url(#arrow)"/>
+<text x="214.0" y="198" font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="12" text-anchor="middle" fill="#1f2937">200 成功</text>
+</svg>
+  <figcaption>图 6　短链失效删除时序</figcaption>
+</figure>
+
+<div class="note"><b>缓存一致性：</b>先更新数据库再删缓存；删除失败用重试或延迟双删兜底。短链场景读多写少，短暂不一致可接受。</div>
+
+<h2>七、设计取舍与面试要点</h2>
+
+<h3>7.1 关键取舍</h3>
+<table>
+  <tr><th style="width:30%">问题</th><th>方案与理由</th></tr>
+  <tr><td>短码怎么生成</td><td>Redis 号段 + Base62 + 随机混淆；不用 UUID（太长），不用自增 ID 直转（可枚举）</td></tr>
+  <tr><td>301 还是 302</td><td>302，保证统计准确、可失效；301 会被浏览器缓存</td></tr>
+  <tr><td>缓存穿透</td><td>布隆过滤器 + 空值缓存；布隆误判时回源查库</td></tr>
+  <tr><td>统计写库</td><td>跳转只写 Redis，定时批量落库，避免高频写 MySQL</td></tr>
+  <tr><td>UV 统计</td><td>HyperLogLog 估算，牺牲少量精度换内存</td></tr>
+  <tr><td>鉴权</td><td>API Key + HMAC 签名 + 时间戳 + nonce，防篡改和重放</td></tr>
+</table>
+
+<h3>7.2 面试可讲的数字（实现后替换）</h3>
+<ul>
+  <li>跳转接口压测 QPS：____，P99：____ ms</li>
+  <li>缓存命中率：____%</li>
+  <li>短链数量 / 日访问量：____</li>
+  <li>号段大小：____，取号频率：____</li>
+</ul>
+
+<h3>7.3 高频追问</h3>
+<ul>
+  <li>Redis 挂了，短链还能跳吗？——降级直查 MySQL，限流保护。</li>
+  <li>号段用完了怎么办？——双 Buffer 预取，异步补号段。</li>
+  <li>同一长链接重复创建，返回同一个短码吗？——看产品策略，默认新建；可加 longUrl 哈希去重。</li>
+  <li>短码被恶意遍历怎么办？——限流 + 布隆 + 短码加随机位 + 监控告警。</li>
+  <li>删除后缓存没删掉怎么办？——重试 + 延迟双删 + 过期时间兜底。</li>
+</ul>
+
+
+
+</body>
+</html>
